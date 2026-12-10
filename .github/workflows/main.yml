@@ -1,0 +1,41 @@
+name: Build APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" "ndk;30.0.14904198"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.14904198" >> "$GITHUB_ENV"
+
+      - uses: bazelbuild/setup-bazelisk@v3
+
+      - name: Build VirtuMic APK
+        run: bazel build --config=ci //virtumic-app:virtumic
+
+      - name: Copy APK
+        run: |
+          mkdir -p dist
+          cp bazel-bin/virtumic-app/virtumic.apk dist/VirtuMic.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VirtuMic-apk
+          path: dist/VirtuMic.apk
