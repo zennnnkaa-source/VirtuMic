@@ -1,0 +1,68 @@
+.skip_on_schedule: &skip_on_schedule  # TODO: remove after all jobs are extracted out of main CI
+  - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    when: never
+
+# Pre-calculates versions and release notes for all components in two fast loops
+bootstrap_metadata:
+  stage: bootstrap
+  image: $CI_RELEASE_IMAGE
+  variables:
+    GIT_DEPTH: 0
+    GIT_STRATEGY: clone
+    MISE_CONFIG_FILE: "ci/release-mise.toml"
+  needs: []
+  artifacts:
+    name: "metadata-${CI_COMMIT_REF_NAME}"
+    paths:
+      - dist/
+      - release.env
+    reports:
+      dotenv: release.env
+  rules:
+    - *skip_on_schedule  # TODO: remove after all jobs are extracted out of main CI
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - eval "$(mise activate bash --quiet)"
+    - !reference [.resolve_tag_func, script]
+    - |
+      rm -f release.env
+      mkdir -p dist
+
+      # Pass 1: Resolve current published tags and next semver for all components
+      for COMP in core service app; do
+        COMP_UPPER=$(echo "$COMP" | tr '[:lower:]' '[:upper:]')
+
+        CURRENT_TAG=$(git tag -l "${COMP}-v*" --sort=-v:refname | head -n 1)
+        CURRENT_VER=""
+        if [ -n "$CURRENT_TAG" ]; then
+          CURRENT_VER="${CURRENT_TAG#"${COMP}-v"}"
+        fi
+
+        TAG_NAME=$(resolve_component_tag "$COMP" "$CURRENT_TAG" 2>/dev/null || echo "$CURRENT_TAG")
+        NEXT_VER="${TAG_NAME#"${COMP}-v"}"
+
+        declare "${COMP_UPPER}_CURRENT_TAG=$CURRENT_TAG"
+        declare "${COMP_UPPER}_CURRENT_VERSION=$CURRENT_VER"
+        declare "${COMP_UPPER}_NEXT_TAG_NAME=$TAG_NAME"
+        declare "${COMP_UPPER}_NEXT_VER=$NEXT_VER"
+
+        # Export versions to release.env for GitLab CI dotenv reports
+        echo "${COMP_UPPER}_CURRENT_TAG=$CURRENT_TAG" >> release.env
+        echo "${COMP_UPPER}_CURRENT_VERSION=$CURRENT_VER" >> release.env
+        echo "${COMP_UPPER}_NEXT_TAG_NAME=$TAG_NAME" >> release.env
+        echo "${COMP_UPPER}_NEXT_VERSION=$NEXT_VER" >> release.env
+      done
+
+      # Pass 2: Extract git-cliff changelogs and format upstream dependency sections
+      for COMP in core service app; do
+        COMP_UPPER=$(echo "$COMP" | tr '[:lower:]' '[:upper:]')
+        TAG_VAR="${COMP_UPPER}_NEXT_TAG_NAME"
+        TAG_NAME="${!TAG_VAR}"
+
+        generate_changelog "$COMP" "$TAG_NAME"
+        append_upstream_deps "$COMP"
+
+        NOTES_FILE="dist/release_notes_${COMP}.md"
+        printf '%s\n' "$DESCRIPTION" > "$NOTES_FILE"
+      done

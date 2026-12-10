@@ -1,0 +1,124 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "enabledManagers": [
+    "bazel-module",
+    "custom.regex"
+  ],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "prConcurrentLimit": 3,
+  "prHourlyLimit": 2,
+  "automerge": false,
+  "rebaseWhen": "behind-base-branch",
+  "postUpgradeTasks": {
+    "commands": ["bash ci/sync_bazel_lockfiles.sh"],
+    "executionMode": "branch",
+    "fileFilters": ["MODULE.bazel.lock", "*_install.json"]
+  },
+  "commitMessageLowerCase": "auto",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update Maven BOMs in MODULE.bazel",
+      "managerFilePatterns": [
+        "/(^|/)MODULE\\.bazel$/"
+      ],
+      "matchStrings": [
+        "(?s)boms\\s*=\\s*\\[.*?\"(?<depName>[^:\"]+:[^:\"]+):(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "maven",
+      "versioningTemplate": "maven"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Compose BOM → Google Maven registry",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchPackageNames": [
+        "androidx.compose:compose-bom"
+      ],
+      "registryUrls": [
+        "https://maven.google.com"
+      ]
+    },
+    {
+      "description": "Kotlin ecosystem together",
+      "matchPackageNames": [
+        "org.jetbrains.kotlin*",
+        "org.jetbrains.kotlinx:*",
+        "rules_kotlin"
+      ],
+      "groupName": "kotlin ecosystem"
+    },
+    {
+      "description": "JVM toolchain together",
+      "matchPackageNames": [
+        "rules_java",
+        "rules_jvm_external",
+        "rules_cc"
+      ],
+      "groupName": "jvm toolchain"
+    },
+    {
+      "description": "Android Bazel rules together",
+      "matchPackageNames": [
+        "rules_android",
+        "rules_android_ndk"
+      ],
+      "groupName": "android bazel rules"
+    },
+    {
+      "description": "Shizuku family together",
+      "matchPackageNames": [
+        "dev.rikka.shizuku:*"
+      ],
+      "groupName": "shizuku"
+    },
+    {
+      "description": "AndroidX together",
+      "matchPackageNames": [
+        "androidx.compose:compose-bom",
+        "androidx.collection:*",
+        "androidx.lifecycle:*",
+        "androidx.savedstate:*",
+        "androidx.media3:*",
+        "androidx.navigation:*",
+        "androidx.activity:activity-compose",
+        "androidx.core:core-ktx",
+        "com.github.alorma.compose-settings:*"
+      ],
+      "groupName": "androidx"
+    },
+    {
+      "description": "Robolectric together",
+      "matchPackageNames": [
+        "rules_robolectric",
+        "org.robolectric:*"
+      ],
+      "groupName": "robolectric"
+    },
+    {
+      "description": "AndroidX test family together",
+      "matchPackageNames": [
+        "androidx.test:*",
+        "androidx.test.ext:*"
+      ],
+      "groupName": "androidx test"
+    },
+    {
+      "description": "BouncyCastle family together",
+      "matchPackageNames": [
+        "org.bouncycastle:*"
+      ],
+      "groupName": "bouncycastle"
+    }
+  ]
+}

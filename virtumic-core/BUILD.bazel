@@ -1,0 +1,160 @@
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_android//rules:rules.bzl", "android_library")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
+load("@rules_dokka//dokka:defs.bzl", "dokka", "dokka_config")
+load("//tools/bazel:android_test.bzl", "android_test_suite")
+
+exports_files(["src/main/AndroidManifest.xml"])
+
+kt_android_library(
+    name = "virtumic-core",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    deps = [],
+    manifest = "src/main/AndroidManifest.xml",
+    custom_package = "com.indidevs.virtumic.core",
+    visibility = ["//visibility:public"],
+)
+
+android_test_suite(
+    name = "virtumic_core_tests",
+    srcs = glob(["src/test/kotlin/**/*Test.kt"]),
+    custom_package = "com.indidevs.virtumic.core.test",
+    manifest = "src/main/AndroidManifest.xml",
+    associates = [":virtumic-core"],
+    tags = ["unit", "robolectric"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@android//:junit_junit",
+        "@android//:org_robolectric_robolectric",
+        "@android//:androidx_test_core",
+        "@android//:androidx_test_runner",
+        "@android//:androidx_test_ext_junit",
+    ],
+)
+
+dokka_config(
+    name = "docs_config",
+    skip_empty_packages = True,
+)
+
+# API Documentation
+dokka(
+    name = "docs_dir",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    deps = [
+        ":virtumic-core",
+    ],
+    config = ":docs_config",
+    format = "html",
+    module_name = "virtumic-core",
+)
+
+dokka(
+    name = "javadoc_dir",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    deps = [
+        ":virtumic-core",
+    ],
+    config = ":docs_config",
+    format = "javadoc",
+    module_name = "virtumic-core",
+)
+
+pkg_zip(
+    name = "docs",
+    srcs = [":docs_dir"],
+    out = "virtumic-core-docs.zip",
+)
+
+# Javadoc artifact published to Maven: Dokka's javadoc format produces the
+# element-list/package-list index files that IDEs expect from a javadoc jar.
+pkg_zip(
+    name = "javadoc_jar",
+    srcs = [":javadoc_dir"],
+    out = "virtumic-core-javadoc.jar",
+    strip_prefix = "javadoc_dir",
+)
+
+# Staging mapping for the AAR (reused by future Maven-structured staging targets)
+pkg_files(
+    name = "dist_flat_files",
+    srcs = [
+        ":virtumic-core.aar",
+    ],
+    prefix = "virtumic-core",
+)
+
+# Human-readable distribution for quick CI artifact access
+pkg_zip(
+    name = "dist_flat",
+    srcs = [":dist_flat_files"],
+)
+
+
+load("@rules_java//java:defs.bzl", "java_library")
+load("@rules_jvm_external//:defs.bzl", "java_export")
+load("@rules_jvm_external//private/rules:maven_publish.bzl", "maven_publish")
+load("@versions//:versions.bzl", "CORE_DEPENDENCY_VERSION", "PUBLISHED_VERSION")
+
+
+# Metadata generator producing the .pom file with transitive dependencies
+# no-javadocs: rules_jvm_external generates javadocs with the Java javadoc tool,
+# which fails on Kotlin sources (kotlin-stdlib's module-info.java requires
+# kotlin.stdlib on the module path). Dokka's javadoc format is published instead.
+java_export(
+    name = "virtumic-core-maven",
+    maven_coordinates = "com.indidevs.android.virtumic:virtumic-core:%s" % PUBLISHED_VERSION,
+    exports = [":virtumic-core"],
+    pom_template = "//virtumic-core:pom.tmpl",
+    visibility = ["//visibility:public"],
+    tags = ["no-javadocs"],
+)
+
+# Dependency view of virtumic-core carrying the pinned version instead of the
+# version core is being published under. virtumic-service exports this target
+# so that its POM depends on the pinned virtumic-core version, independently of
+# the version the core release publishes under.
+#
+# A plain java_library carrying the maven_coordinates tag is enough for the
+# dependency to be recorded in the service POM. It is deliberately not a
+# java_export, so that no publish target exists for the pinned version.
+java_library(
+    name = "virtumic-core-maven-pinned",
+    exports = [":virtumic-core"],
+    tags = ["maven_coordinates=com.indidevs.android.virtumic:virtumic-core:%s" % CORE_DEPENDENCY_VERSION],
+    visibility = ["//visibility:public"],
+)
+
+# Publication tool for uploading AAR and POM to Maven repositories
+# Usage: bazel run --config=ci //virtumic-core:publish
+maven_publish(
+    name = "publish",
+    coordinates = "com.indidevs.android.virtumic:virtumic-core:%s" % PUBLISHED_VERSION,
+    artifact = ":virtumic-core.aar",
+    pom = ":virtumic-core-maven-pom",
+)
+
+# Internal rule to organize files into Maven repository directory structure
+pkg_files(
+    name = "staging_files",
+    srcs = [
+        ":virtumic-core.aar",
+        ":virtumic-core-maven-pom",
+        ":virtumic-core-maven-maven-source",
+        ":javadoc_jar",
+    ],
+    prefix = "com/indidevs/android/virtumic/virtumic-core/%s" % PUBLISHED_VERSION,
+    renames = {
+        ":virtumic-core.aar": "virtumic-core-%s.aar" % PUBLISHED_VERSION,
+        ":virtumic-core-maven-pom": "virtumic-core-%s.pom" % PUBLISHED_VERSION,
+        ":virtumic-core-maven-maven-source": "virtumic-core-%s-sources.jar" % PUBLISHED_VERSION,
+        ":javadoc_jar": "virtumic-core-%s-javadoc.jar" % PUBLISHED_VERSION,
+    },
+)
+
+# Maven-structured distribution for official releases (used by JReleaser)
+pkg_zip(
+    name = "dist_maven",
+    srcs = [":staging_files"],
+)

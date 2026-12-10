@@ -1,0 +1,152 @@
+# Shared helper function anchors for git-cliff args and semver tag resolution
+.resolve_tag_func:
+  script:
+    - |
+      get_cliff_args() {
+        local COMP="$1"
+        CLIFF_ARGS=(--config ci/cliff.toml --include-path "virtumic-${COMP}/**" --tag-pattern "${COMP}-v[0-9]*")
+      }
+
+      # Compute the base tag for changelog computation on stable releases.
+      # Returns the last stable tag (no pre-release suffix), or empty if none.
+      get_changelog_base() {
+        local COMP="$1" tag base_version
+        for tag in $(git tag -l "${COMP}-v*" --sort=-v:refname); do
+          base_version="${tag#"${COMP}-v"}"
+          if [[ "$base_version" != *-* ]]; then
+            echo "$tag"
+            return
+          fi
+        done
+        echo ""
+      }
+
+      resolve_component_tag() {
+        local COMP="$1"
+        local CURRENT_TAG="${2-$(git tag -l "${COMP}-v*" --sort=-v:refname | head -n 1)}"
+
+        get_cliff_args "$COMP"
+        add_extra_include_paths "$COMP"
+        local TAG_NAME
+        if [ -z "$CURRENT_TAG" ]; then
+          TAG_NAME="${COMP}-v0.1.0"
+          [ -n "${PRE_RELEASE:-}" ] && TAG_NAME="${TAG_NAME}-${PRE_RELEASE}.0"
+        else
+          local BUMPED
+          BUMPED=$(git-cliff "${CLIFF_ARGS[@]}" --bumped-version)
+          # git-cliff propagates the current tag's pre-release suffix.
+          # Drop everything from the first '-' in the version so the
+          # base is always the stable one (also cleanses double suffixes).
+          local BASE_VERSION="${BUMPED#"${COMP}-v"}"
+          local BASE="${COMP}-v${BASE_VERSION%%-*}"
+          if [ -n "${PRE_RELEASE:-}" ]; then
+            local COUNT
+            COUNT=$(git tag -l "${BASE}-${PRE_RELEASE}.*" | wc -l)
+            TAG_NAME="${BASE}-${PRE_RELEASE}.$COUNT"
+          else
+            TAG_NAME="$BASE"
+          fi
+        fi
+        echo "$TAG_NAME"
+      }
+
+      # Add component-specific extra include paths (e.g., overlay module for app)
+      add_extra_include_paths() {
+        local COMP="$1"
+        if [ "$COMP" = "app" ]; then
+          CLIFF_ARGS+=(--include-path "systemless-overlay-module/**" --include-path ".gitlab-ci*" --include-path "ci/**/.gitlab-ci*")
+        fi
+      }
+
+      # Compute CLIFF_RANGE for git-cliff invocation.
+      # Pre-release: latest_tag..HEAD; stable: last_stable_tag..HEAD; no tags: --unreleased.
+      get_cliff_range() {
+        local COMP="$1" IS_PRE_RELEASE="${2-}" CHANGELOG_BASE
+        CLIFF_RANGE=(--unreleased)
+        CHANGELOG_BASE=$(get_changelog_base "$COMP" "${IS_PRE_RELEASE}")
+        if [ -n "$CHANGELOG_BASE" ]; then
+          CLIFF_RANGE=("${CHANGELOG_BASE}..HEAD")
+        fi
+      }
+
+      # Generate changelog for a component given its tag name.
+      # Outputs DESCRIPTION variable.
+      generate_changelog() {
+        local COMP="$1" TAG_NAME="$2"
+        get_cliff_args "$COMP"
+        add_extra_include_paths "$COMP"
+        get_cliff_range "$COMP" "${PRE_RELEASE:-}"
+        DESCRIPTION=$(git-cliff "${CLIFF_ARGS[@]}" "${CLIFF_RANGE[@]}" --tag "$TAG_NAME" 2>/dev/null || echo "Release $TAG_NAME")
+      }
+
+      append_upstream_deps() {
+        local COMP="$1"
+        local TIP_OF_HEAD=false
+        local UPSTREAM_DEPS=()
+        case "$COMP" in
+          service) UPSTREAM_DEPS=("core") ;;
+          app)     UPSTREAM_DEPS=("core" "service"); TIP_OF_HEAD=true ;;
+        esac
+
+        if [ ${#UPSTREAM_DEPS[@]} -gt 0 ]; then
+          local DEPS_TEXT=""
+          for UP_COMP in "${UPSTREAM_DEPS[@]}"; do
+            local UP_UPPER=$(echo "$UP_COMP" | tr '[:lower:]' '[:upper:]')
+            local UP_TAG_VAR="${UP_UPPER}_CURRENT_TAG"
+            local UP_VER_VAR="${UP_UPPER}_CURRENT_VERSION"
+            local UP_TAG="${!UP_TAG_VAR}"
+            local UP_VER="${!UP_VER_VAR}"
+
+            if [ -n "$UP_TAG" ]; then
+              local UP_NAME="$(tr '[:lower:]' '[:upper:]' <<< ${UP_COMP:0:1})${UP_COMP:1}"
+              if [ "$TIP_OF_HEAD" = "true" ]; then
+                DEPS_TEXT="${DEPS_TEXT}\nVirtuMic ${UP_NAME} >= ${UP_VER};"
+              else
+                DEPS_TEXT="${DEPS_TEXT}\n- **VirtuMic ${UP_NAME}**: \`${UP_VER}\` (\`${UP_TAG}\`)"
+              fi
+            fi
+          done
+
+          if [ -n "$DEPS_TEXT" ]; then
+            if [ "$TIP_OF_HEAD" = "true" ]; then
+              DEPS_TEXT="${DEPS_TEXT%;}"
+              local HEAD_SHA=$(git rev-parse --short HEAD)
+              DEPS_TEXT="$(printf '\n\nBuilt against the tip-of-head monorepo at commit `%s`;' "$HEAD_SHA")${DEPS_TEXT}"
+            fi
+            DESCRIPTION="${DESCRIPTION}$(printf '\n\n#### Upstream Dependencies%b' "$DEPS_TEXT")"
+          fi
+        fi
+      }
+
+
+# Resolve single component metadata
+# Evaluates git-cliff for a single component and exports tag name and next version
+.cliff_resolve:
+  script:
+    - !reference [.resolve_tag_func, script]
+    - |
+      for C in core service app; do
+        C_UPPER=$(echo "$C" | tr '[:lower:]' '[:upper:]')
+        C_TAG=$(git tag -l "${C}-v*" --sort=-v:refname | head -n 1)
+        C_VER=""
+        if [ -n "$C_TAG" ]; then
+          C_VER="${C_TAG#"${C}-v"}"
+        fi
+        declare "${C_UPPER}_CURRENT_TAG=$C_TAG"
+        declare "${C_UPPER}_CURRENT_VERSION=$C_VER"
+      done
+
+      TAG_NAME=$(resolve_component_tag "$COMPONENT")
+      NEXT_VERSION="${TAG_NAME#"${COMPONENT}-v"}"
+      generate_changelog "$COMPONENT" "$TAG_NAME"
+      append_upstream_deps "$COMPONENT"
+
+      if [ -z "$DESCRIPTION" ]; then
+        echo "ERROR: No unreleased changes found for $TAG_NAME ($COMPONENT)." >&2
+        exit 1
+      fi
+
+      echo "TAG_NAME=$TAG_NAME" > release.env
+      echo "NEXT_VERSION=$NEXT_VERSION" >> release.env
+
+      export TAG_NAME NEXT_VERSION DESCRIPTION

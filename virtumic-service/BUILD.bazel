@@ -1,0 +1,232 @@
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:lint.bzl", "ktlint_test", "ktlint_fix")
+load("@rules_android//rules:rules.bzl", "android_library", "android_binary")
+load("@rules_java//java:defs.bzl", "java_library")
+load("@rules_jvm_external//:defs.bzl", "java_export")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
+load("@rules_dokka//dokka:defs.bzl", "dokka", "dokka_config")
+load("//tools/bazel:android_test.bzl", "android_test_suite")
+
+exports_files(["src/main/AndroidManifest.xml"])
+
+load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
+
+kt_compiler_plugin(
+    name = "parcelize_plugin",
+    id = "org.jetbrains.kotlin.parcelize",
+    target_embedded_compiler = True,
+    visibility = ["//visibility:public"],
+    deps = ["@rules_kotlin//kotlin/compiler:parcelize-compiler-plugin"],
+)
+
+kt_android_library(
+    name = "virtumic-service",
+    srcs = glob([
+        "src/main/kotlin/**/*.kt",
+    ]),
+    plugins = [":parcelize_plugin"],
+    deps = [
+        "//virtumic-core:virtumic-core",
+        "//virtumic-media3:virtumic-media3",
+        "@rules_kotlin//kotlin/compiler:parcelize-runtime",
+        "@android//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@android//:androidx_lifecycle_lifecycle_livedata_ktx",
+        "@android//:androidx_core_core_ktx",
+        "@android//:androidx_media3_media3_exoplayer",
+        "@android//:androidx_media3_media3_common",
+        "@android//:androidx_media3_media3_session",
+        "@android//:androidx_media3_media3_extractor",
+        "@android//:com_google_guava_guava",
+    ],
+    exports_manifest = 1,
+    manifest = "src/main/AndroidManifest.xml",
+    custom_package = "com.indidevs.virtumic.service",
+    visibility = ["//visibility:public"],
+)
+
+dokka_config(
+    name = "docs_config",
+    skip_empty_packages = True,
+)
+
+# API Documentation
+dokka(
+    name = "docs_dir",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    deps = [
+        ":virtumic-service",
+    ],
+    config = ":docs_config",
+    format = "html",
+    module_name = "virtumic-service",
+)
+
+pkg_zip(
+    name = "docs",
+    srcs = [":docs_dir"],
+    out = "virtumic-service-docs.zip",
+)
+
+dokka(
+    name = "javadoc_dir",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    deps = [
+        ":virtumic-service",
+    ],
+    config = ":docs_config",
+    format = "javadoc",
+    module_name = "virtumic-service",
+)
+
+# Javadoc artifact published to Maven: Dokka's javadoc format produces the
+# element-list/package-list index files that IDEs expect from a javadoc jar.
+pkg_zip(
+    name = "javadoc_jar",
+    srcs = [":javadoc_dir"],
+    out = "virtumic-service-javadoc.jar",
+    strip_prefix = "javadoc_dir",
+)
+
+android_test_suite(
+    name = "virtumic_service_tests",
+    srcs = glob(["src/test/kotlin/**/*Test.kt"]),
+    custom_package = "com.indidevs.virtumic.service.test",
+    manifest = "src/main/AndroidManifest.xml",
+    associates = [":virtumic-service"],
+    tags = ["unit", "robolectric"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//virtumic-core:virtumic-core",
+        "@android//:junit_junit",
+        "@android//:org_robolectric_robolectric",
+        "@android//:androidx_test_core",
+        "@android//:androidx_test_runner",
+        "@android//:androidx_test_ext_junit",
+        "@android//:androidx_media3_media3_common",
+    ],
+)
+
+# Tests the service against the published, pinned virtumic-core artifact instead
+# of the tip-of-tree core sources. Verifies that the pinned version still provides
+# every core API the service uses, and that core's behavior at the pinned version
+# satisfies the service's expectations.
+#
+# Tagged "pinned-unit" rather than "unit" so it runs under a plain `bazel test
+# //...` but is skipped by `--test_tag_filters=unit`, which stays on tip-of-tree.
+android_test_suite(
+    name = "virtumic_service_tests_pinned_core",
+    srcs = glob(["src/test/kotlin/**/*Test.kt"]),
+    custom_package = "com.indidevs.virtumic.service.test",
+    manifest = "src/main/AndroidManifest.xml",
+    associates = [":virtumic-service"],
+    tags = ["pinned-unit", "robolectric"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@pinned_core//:com_indidevs_android_virtumic_virtumic_core",
+        "@android//:junit_junit",
+        "@android//:org_robolectric_robolectric",
+        "@android//:androidx_test_core",
+        "@android//:androidx_test_runner",
+        "@android//:androidx_test_ext_junit",
+        "@android//:androidx_media3_media3_common",
+    ],
+)
+
+# Staging mapping for the AAR (reused by future Maven-structured staging targets)
+pkg_files(
+    name = "dist_flat_files",
+    srcs = [
+        ":virtumic-service.aar",
+    ],
+    prefix = "virtumic-service",
+)
+
+# Human-readable distribution for quick CI artifact access
+pkg_zip(
+    name = "dist_flat",
+    srcs = [":dist_flat_files"],
+)
+
+
+load("@rules_jvm_external//:defs.bzl", "java_export")
+load("@rules_jvm_external//private/rules:maven_publish.bzl", "maven_publish")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
+load("@versions//:versions.bzl", "CORE_DEPENDENCY_VERSION", "PUBLISHED_VERSION")
+
+# Merges service + media3 into virtumic-service-maven-project.jar.
+# Exports with maven coordinates (virtumic-core-maven-pinned) are declared as
+# POM dependencies and excluded from the merged jar. The pinned export carries
+# CORE_DEPENDENCY_VERSION, so the POM depends on the pinned virtumic-core
+# version rather than the version core is currently being published under.
+# no-javadocs: rules_jvm_external generates javadocs with the Java javadoc tool,
+# which fails on Kotlin sources (kotlin-stdlib's module-info.java requires
+# kotlin.stdlib on the module path). Dokka's javadoc format is published instead.
+java_export(
+    name = "virtumic-service-maven",
+    maven_coordinates = "com.indidevs.android.virtumic:virtumic-service:%s" % PUBLISHED_VERSION,
+    exports = [
+        ":virtumic-service",
+        "//virtumic-core:virtumic-core-maven-pinned",
+    ],
+    pom_template = "//virtumic-service:pom.tmpl",
+    tags = ["no-javadocs"],
+)
+
+# The AAR that gets published: the merged project jar (service + media3 classes)
+# packaged with the service manifest as classes.jar.
+# Bazel's android_library only ever puts a target's own compiled sources into
+# classes.jar, so the AAR is assembled from the java_export project jar.
+pkg_files(
+    name = "aar_payload",
+    srcs = [
+        ":virtumic-service-maven",
+        "src/main/AndroidManifest.xml",
+    ],
+    renames = {
+        ":virtumic-service-maven": "classes.jar",
+    },
+    visibility = ["//visibility:public"],
+)
+
+pkg_zip(
+    name = "virtumic-service-bundled-aar",
+    out = "virtumic-service-bundled.aar",
+    srcs = [":aar_payload"],
+    visibility = ["//visibility:public"],
+)
+
+# Publication tool for uploading AAR and POM to Maven repositories
+# Usage: bazel run --config=ci //virtumic-service:publish
+maven_publish(
+    name = "publish",
+    coordinates = "com.indidevs.android.virtumic:virtumic-service:%s" % PUBLISHED_VERSION,
+    artifact = ":virtumic-service-bundled-aar",
+    pom = ":virtumic-service-maven-pom",
+)
+
+# Internal rule to organize files into Maven repository directory structure
+pkg_files(
+    name = "staging_files",
+    srcs = [
+        ":virtumic-service-bundled-aar",
+        ":virtumic-service-maven-pom",
+        ":virtumic-service-maven-maven-source",
+        ":javadoc_jar",
+    ],
+    prefix = "com/indidevs/android/virtumic/virtumic-service/%s" % PUBLISHED_VERSION,
+    renames = {
+        ":virtumic-service-bundled-aar": "virtumic-service-%s.aar" % PUBLISHED_VERSION,
+        ":virtumic-service-maven-pom": "virtumic-service-%s.pom" % PUBLISHED_VERSION,
+        ":virtumic-service-maven-maven-source": "virtumic-service-%s-sources.jar" % PUBLISHED_VERSION,
+        ":javadoc_jar": "virtumic-service-%s-javadoc.jar" % PUBLISHED_VERSION,
+    },
+)
+
+# Maven-structured distribution for official releases (used by JReleaser)
+pkg_zip(
+    name = "dist_maven",
+    srcs = [":staging_files"],
+)

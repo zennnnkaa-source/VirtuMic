@@ -1,0 +1,73 @@
+---
+
+renovate:
+  extends: .renovate
+  stage: infra
+  image: $CI_BASE_IMAGE
+  variables:
+    RENOVATE_AUTODISCOVER: "false"
+    RENOVATE_REPOSITORIES: "$CI_PROJECT_PATH"
+    MISE_CONFIG_FILE: "ci/build-mise.toml"
+    RENOVATE_ALLOWED_COMMANDS: '["^bash ci/sync_bazel_lockfiles\\.sh$"]'
+    # The lockfile sync script writes its logs to CI_PROJECT_DIR so they can be
+    # collected as job artifacts. Renovate only passes a fixed set of environment
+    # variables to post-upgrade commands, so CI_PROJECT_DIR has to be added
+    # explicitly.
+    RENOVATE_CUSTOM_ENV_VARIABLES:
+      value: '{"CI_PROJECT_DIR":"$CI_PROJECT_DIR"}'
+      expand: true
+  cache:
+    key:
+      files:
+        - MODULE.bazel.lock
+      prefix: bazel-cache
+    paths:
+      - .bazel-cache/
+      - .bazel-repo-cache/
+      - renovate/cache/renovate/repository/
+    policy: pull-push
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RENOVATE_DRY_RUN'
+      variables:
+        RENOVATE_BASE_BRANCHES: "$CI_COMMIT_REF_NAME"
+        RENOVATE_CONFIG_FILE: "renovate.json"
+        RENOVATE_POST_UPGRADE_TASKS: '{"commands":["bash ci/sync_bazel_lockfiles.sh"],"fileFilters":["MODULE.bazel.lock","*_install.json"],"executionMode":"branch"}'
+        RENOVATE_PR_HOURLY_LIMIT: "0"
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      variables:
+        RENOVATE_DRY_RUN: "full"
+        RENOVATE_BASE_BRANCHES: "$CI_COMMIT_REF_NAME"
+        RENOVATE_CONFIG_FILE: "renovate.json"
+        RENOVATE_POST_UPGRADE_TASKS: '{"commands":["bash ci/sync_bazel_lockfiles.sh"],"fileFilters":["MODULE.bazel.lock","*_install.json"],"executionMode":"branch"}'
+        RENOVATE_PR_HOURLY_LIMIT: "0"
+  before_script:
+    - eval "$(mise activate bash --quiet)"
+    - npm install -g renovate@45
+  script:
+    - renovate $RENOVATE_EXTRA_FLAGS
+  artifacts:
+    when: always
+    paths:
+      - '$LOG_FILE'
+      - renovate-post-upgrade-logs/
+    expire_in: 7 days
+
+renovate-config-validator:
+  stage: validate
+  image: ghcr.io/renovatebot/renovate:45
+  variables:
+    LOG_FILE: "/tmp/renovate-config-validator.log"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - renovate.json
+        - MODULE.bazel
+        - ci/renovate.gitlab-ci.yml
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      changes:
+        - renovate.json
+        - MODULE.bazel
+        - ci/renovate.gitlab-ci.yml
+  script:
+    - renovate-config-validator
