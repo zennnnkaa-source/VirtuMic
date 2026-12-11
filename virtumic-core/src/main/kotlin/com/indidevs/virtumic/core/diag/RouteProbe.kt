@@ -50,7 +50,8 @@ class RouteProbe(
         val PRESET_SETS: List<IntArray> =
             ALL_SOURCES.map { intArrayOf(it) } + listOf(AudioMission.DEFAULT_PRESETS)
 
-        val FORMATS = listOf(48000 to 1, 48000 to 2, 44100 to 1, 44100 to 2, 16000 to 1, 16000 to 2)
+        // 48k stereo first. 16k is last because it band-limits voice to 8 kHz.
+        val FORMATS = listOf(48000 to 2, 48000 to 1, 44100 to 2, 44100 to 1, 16000 to 2, 16000 to 1)
 
         const val SETTLE_MS = 1500L
         const val RETRY_MS = 1500L
@@ -243,16 +244,20 @@ class RouteProbe(
     }
 
     private fun onConfigChanged(configs: List<AudioRecordingConfiguration>) {
-        if (!running) return
+        if (!running || matched != null) return
         val dumps = configs.map { AudioInputProbe.dump(context, it) }
         val mine = selectTarget(dumps)
         if (mine.isEmpty()) return
         mine.forEach { learn(it) }
-        if (awaitingRecording) {
-            awaitingRecording = false
-            DiagLog.log("EVENT $targetPackage recording seen during attempt #$attemptNo, evaluating in ${SETTLE_MS}ms")
-            handler.postDelayed(evaluateRunnable, SETTLE_MS)
+        if (!awaitingRecording) return
+        awaitingRecording = false
+        // Judge the routing from this event right away. A recording can end before a delayed check.
+        if (isRouted(dumps)) {
+            declareMatch()
+            return
         }
+        DiagLog.log("EVENT $targetPackage recording seen during attempt #$attemptNo, not routed yet, re-check in ${SETTLE_MS}ms")
+        handler.postDelayed(evaluateRunnable, SETTLE_MS)
     }
 
     private fun evaluate() {
@@ -264,23 +269,31 @@ class RouteProbe(
             emptyList()
         }
         val dumps = configs.map { AudioInputProbe.dump(context, it) }
-        val identifiable = dumps.any { identifiable(it) }
-        val routed = if (identifiable) {
-            dumps.any { isTarget(it) && it.deviceType == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }
-        } else {
-            dumps.any { it.deviceType == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }.also {
-                if (it) DiagLog.log("WEAK: uid and package unreadable, matched by device type only")
-            }
-        }
-
-        if (routed) {
-            matched = current
-            DiagLog.log("=== MATCH attempt #$attemptNo: ${current?.label} ===")
-            DiagLog.log("injection stays alive until stop() is called, config changes keep logging")
+        if (isRouted(dumps)) {
+            declareMatch()
             return
         }
         DiagLog.log("ATTEMPT #$attemptNo result: NOT routed (target device != TYPE_REMOTE_SUBMIX)")
         advance()
+    }
+
+    /** Stops the probe here. Its silence injection would otherwise take the voice from the real service. */
+    private fun declareMatch() {
+        matched = current
+        handler.removeCallbacks(evaluateRunnable)
+        DiagLog.log("=== MATCH attempt #$attemptNo: ${current?.label} ===")
+        DiagLog.log("RESULT presets=${current?.presets?.joinToString("+") { audioSourceName(it) }} sr=${current?.sampleRate} ch=${current?.channelCount}")
+        DiagLog.log("probe injection released so the real service can use this setup")
+        stop()
+    }
+
+    private fun isRouted(dumps: List<RecordingDump>): Boolean {
+        if (dumps.any { identifiable(it) }) {
+            return dumps.any { isTarget(it) && it.deviceType == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }
+        }
+        val weak = dumps.any { it.deviceType == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }
+        if (weak) DiagLog.log("WEAK: uid and package unreadable, matched by device type only")
+        return weak
     }
 
     private fun identifiable(d: RecordingDump): Boolean = d.uid != null || d.packageName != null
@@ -298,6 +311,7 @@ class RouteProbe(
 
     private fun learn(d: RecordingDump) {
         d.source?.let { observedSource = it }
-        d.clientFormat?.let { observedFormat = it }
+        // Client rate 0 means "not set", so it must not overwrite a real rate.
+        d.clientFormat?.takeIf { it.sampleRate > 0 }?.let { observedFormat = it }
     }
 }
