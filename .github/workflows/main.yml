@@ -46,6 +46,19 @@ jobs:
           restore-keys: |
             bazel-
 
+      - name: Fetch Bazel dependencies with retries
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          eval "$(mise activate bash --quiet)"
+          for attempt in 1 2 3 4 5; do
+            if bazel fetch --config=ci --android_platforms=//:arm64-v8a //virtumic-app:virtumic; then
+              exit 0
+            fi
+            echo "fetch attempt $attempt failed (Maven 429 = rate limit on shared runner IP), retrying"
+            sleep $((attempt * 90))
+          done
+          exit 1
+
       - name: Build APKs
         run: |
           export PATH="$HOME/.local/bin:$PATH"
