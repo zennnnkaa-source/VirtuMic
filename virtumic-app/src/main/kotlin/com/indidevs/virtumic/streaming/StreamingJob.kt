@@ -35,6 +35,7 @@ class StreamingJob(
     private val preferredChannelMask: Int = SettingsRepository.DEFAULT_CHANNEL_MASK,
     private val isMatchSampleRateEnabled: Boolean = true,
     private val isMatchChannelsEnabled: Boolean = true,
+    isAutoReplayEnabled: Boolean = false,
     private val notificationConfig: NotificationCustomizationConfig =
         NotificationCustomizationConfig(),
     private val onJobError: (Throwable) -> Unit = {},
@@ -45,6 +46,7 @@ class StreamingJob(
     }
 
     private var mediaController: MediaController? = null
+    private var autoReplay: Boolean = isAutoReplayEnabled
 
     internal val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -53,11 +55,26 @@ class StreamingJob(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) {
+            // With auto-replay on the player loops in place and never reaches STATE_ENDED.
+            // Reaching it would stop the job and tear the mic session down.
+            if (playbackState == Player.STATE_ENDED && !autoReplay) {
                 Log.i(TAG, "Playback completed naturally")
                 onJobCompleted()
             }
         }
+    }
+
+    /**
+     * Turns auto-replay on or off. Applies live to a running stream without reconnecting,
+     * so the virtual mic session is kept alive.
+     */
+    fun setAutoReplay(enabled: Boolean) {
+        autoReplay = enabled
+        mediaController?.repeatMode = repeatModeFor(enabled)
+    }
+
+    private fun repeatModeFor(enabled: Boolean): Int {
+        return if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
     /**
@@ -160,6 +177,7 @@ class StreamingJob(
 
                     controller.apply {
                         setMediaItem(mediaItem)
+                        repeatMode = repeatModeFor(autoReplay)
                         prepare()
                         if (playAutomatically) {
                             play()

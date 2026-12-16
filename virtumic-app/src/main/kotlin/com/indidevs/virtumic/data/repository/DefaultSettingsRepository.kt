@@ -36,6 +36,7 @@ class DefaultSettingsRepository(private val context: Context) : SettingsReposito
         private const val KEY_MATCH_CHANNELS = "audio_match_channels"
         private const val KEY_CAPTURE_PRESETS = "audio_capture_presets"
         private const val KEY_AUTO_START = "auto_start_streaming"
+        private const val KEY_AUTO_REPLAY = "auto_replay_streaming"
 
         // Notification Customization Keys
         private const val KEY_FILE_TITLE_PRIMARY = "notif_file_title_primary"
@@ -185,6 +186,16 @@ class DefaultSettingsRepository(private val context: Context) : SettingsReposito
     override fun setAutoStartEnabled(enabled: Boolean) {
         prefs.edit {
             putBoolean(KEY_AUTO_START, enabled)
+        }
+    }
+
+    override fun isAutoReplayEnabled(): Boolean {
+        return prefs.getBoolean(KEY_AUTO_REPLAY, false)
+    }
+
+    override fun setAutoReplayEnabled(enabled: Boolean) {
+        prefs.edit {
+            putBoolean(KEY_AUTO_REPLAY, enabled)
         }
     }
 

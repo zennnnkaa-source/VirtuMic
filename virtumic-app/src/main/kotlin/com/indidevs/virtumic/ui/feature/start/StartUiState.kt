@@ -29,6 +29,7 @@ data class StartUiState(
     val privilegeMode: String = PrivilegeProvider.ID_NONE,
     val privilegeStatus: StreamingPrivilege = StreamingPrivilege.NOT_READY,
     val isAutoStartEnabled: Boolean = true,
+    val isAutoReplayEnabled: Boolean = false,
     val playbackError: PlaybackError? = null
 ) {
     val activeSource: AudioSource
@@ -63,5 +64,6 @@ data class StartUiState(
     fun withAppInfo(info: AppSourceInfo?): StartUiState = copy(appInfo = info)
     fun withAvailableApps(apps: List<AppItem>): StartUiState = copy(availableApps = apps)
     fun withAutoStartEnabled(enabled: Boolean): StartUiState = copy(isAutoStartEnabled = enabled)
+    fun withAutoReplayEnabled(enabled: Boolean): StartUiState = copy(isAutoReplayEnabled = enabled)
     fun withPlaybackError(error: PlaybackError?): StartUiState = copy(playbackError = error)
 }

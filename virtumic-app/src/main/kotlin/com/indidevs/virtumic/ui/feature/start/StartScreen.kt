@@ -110,6 +110,7 @@ fun StartScreen(
         isStreaming = uiState.isStreaming,
         canEnable = uiState.canToggleStreaming,
         isAutoStartEnabled = uiState.isAutoStartEnabled,
+        isAutoReplayEnabled = uiState.isAutoReplayEnabled,
         privilegeStatus = uiState.privilegeStatus,
         activeSource = uiState.activeSource,
         columns = columns,
@@ -118,6 +119,7 @@ fun StartScreen(
         onClearClick = viewModel::clearSelectedSource,
         onToggleStreaming = viewModel::toggleStreaming,
         onAutoStartToggle = viewModel::setAutoStartEnabled,
+        onAutoReplayToggle = viewModel::setAutoReplayEnabled,
         onProvidePrivilegeClick = viewModel::triggerPrivilegeProvision,
         modifier = modifier
     )
@@ -156,6 +158,7 @@ private fun StartScreenContent(
     isStreaming: Boolean,
     canEnable: Boolean,
     isAutoStartEnabled: Boolean,
+    isAutoReplayEnabled: Boolean,
     privilegeStatus: StreamingPrivilege,
     activeSource: AudioSource,
     columns: Int,
@@ -164,6 +167,7 @@ private fun StartScreenContent(
     onClearClick: () -> Unit,
     onToggleStreaming: (Boolean) -> Unit,
     onAutoStartToggle: (Boolean) -> Unit,
+    onAutoReplayToggle: (Boolean) -> Unit,
     onProvidePrivilegeClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -239,6 +243,12 @@ private fun StartScreenContent(
                     enabled = !isStreaming,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OptionToggleCard(
+                    label = "Auto replay",
+                    checked = isAutoReplayEnabled,
+                    onCheckedChange = onAutoReplayToggle,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 val showToggle = privilegeStatus != StreamingPrivilege.NOT_READY
 
@@ -288,6 +298,8 @@ private fun StartScreenContent(
                 canEnable = canEnable,
                 isAutoStartEnabled = isAutoStartEnabled,
                 onAutoStartToggle = onAutoStartToggle,
+                isAutoReplayEnabled = isAutoReplayEnabled,
+                onAutoReplayToggle = onAutoReplayToggle,
                 privilegeStatus = privilegeStatus,
                 onSelectClick = onSelectClick,
                 onClearClick = onClearClick,
@@ -360,6 +372,8 @@ private fun ActionControls(
     canEnable: Boolean,
     isAutoStartEnabled: Boolean,
     onAutoStartToggle: (Boolean) -> Unit,
+    isAutoReplayEnabled: Boolean,
+    onAutoReplayToggle: (Boolean) -> Unit,
     privilegeStatus: StreamingPrivilege,
     onSelectClick: () -> Unit,
     onClearClick: () -> Unit,
@@ -385,6 +399,13 @@ private fun ActionControls(
             checked = isAutoStartEnabled,
             onCheckedChange = onAutoStartToggle,
             enabled = !isStreaming,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OptionToggleCard(
+            label = "Auto replay",
+            checked = isAutoReplayEnabled,
+            onCheckedChange = onAutoReplayToggle,
             modifier = Modifier.fillMaxWidth()
         )
 

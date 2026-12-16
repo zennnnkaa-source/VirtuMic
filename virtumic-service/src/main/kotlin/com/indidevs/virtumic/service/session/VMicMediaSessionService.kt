@@ -114,6 +114,9 @@ class VMicMediaSessionService : MediaSessionService() {
                     mediaItem?.let { VMicStreamPolicy.shouldSilencePlayer(it) } ?: false
                 )
                 if (mediaItem == null) return
+                // Auto-replay loops the same item; the mic handle and patches are still valid,
+                // so skip re-deploying them on every loop.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
                 Log.i(
                     TAG,
                     "onMediaItemTransition: title='${mediaItem.mediaMetadata.title}', artist='${mediaItem.mediaMetadata.artist}', uri='${mediaItem.localConfiguration?.uri}'"

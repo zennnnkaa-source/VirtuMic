@@ -155,6 +155,16 @@ interface SettingsRepository {
     fun setAutoStartEnabled(enabled: Boolean)
 
     /**
+     * Returns whether a file stream should loop indefinitely instead of ending.
+     */
+    fun isAutoReplayEnabled(): Boolean
+
+    /**
+     * Sets whether auto-replay (infinite loop of the current file) is enabled.
+     */
+    fun setAutoReplayEnabled(enabled: Boolean)
+
+    /**
      * Returns the notification customization configuration.
      */
     fun getNotificationCustomization(): NotificationCustomizationConfig

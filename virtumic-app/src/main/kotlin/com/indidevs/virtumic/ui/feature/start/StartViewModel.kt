@@ -127,6 +127,7 @@ class StartViewModel(
                 it.setSourceType(
                     savedType
                 ).withAutoStartEnabled(settingsRepository.isAutoStartEnabled())
+                    .withAutoReplayEnabled(settingsRepository.isAutoReplayEnabled())
             }
 
             val savedFileUri = settingsRepository.getSelectedFileUri()
@@ -158,6 +159,15 @@ class StartViewModel(
         }
     }
 
+    fun setAutoReplayEnabled(enabled: Boolean) {
+        _uiState.update { it.withAutoReplayEnabled(enabled) }
+        // Applies live to a running stream; no reconnect, so the mic session stays up.
+        currentStreamingJob?.setAutoReplay(enabled)
+        viewModelScope.launch {
+            settingsRepository.setAutoReplayEnabled(enabled)
+        }
+    }
+
     fun toggleStreaming(enabled: Boolean) {
         if (enabled) {
             startStreaming()
@@ -183,6 +193,7 @@ class StartViewModel(
                     preferredChannelMask = preferred.channelMask,
                     isMatchSampleRateEnabled = isMatchSampleRateEnabled,
                     isMatchChannelsEnabled = isMatchChannelsEnabled,
+                    isAutoReplayEnabled = uiState.value.isAutoReplayEnabled,
                     notificationConfig = notifConfig,
                     onJobError = { error ->
                         handleStreamingError(
