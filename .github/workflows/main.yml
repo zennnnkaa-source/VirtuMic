@@ -2,10 +2,6 @@ name: Build VirtuMic APK
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-  pull_request:
-
 env:
   MISE_CONFIG_FILE: ci/build-mise.toml
 
