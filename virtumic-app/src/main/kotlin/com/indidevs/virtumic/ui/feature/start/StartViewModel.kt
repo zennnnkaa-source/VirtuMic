@@ -2,7 +2,6 @@ package com.indidevs.virtumic.ui.feature.start
 
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -24,11 +23,13 @@ import com.indidevs.virtumic.domain.model.StreamingPrivilege
 import com.indidevs.virtumic.domain.repository.AppRepository
 import com.indidevs.virtumic.domain.repository.AudioMetadataRepository
 import com.indidevs.virtumic.domain.repository.SettingsRepository
-import com.indidevs.virtumic.streaming.StreamingJob
+import com.indidevs.virtumic.streaming.StreamSession
 import com.indidevs.virtumic.ui.model.AppItem
 import com.indidevs.virtumic.ui.model.toAppSourceInfo
 import kotlin.Triple
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,11 +42,18 @@ class StartViewModel(
     private val appContainer: VMicAppContainer,
     private val appRepository: AppRepository,
     private val audioMetadataRepository: AudioMetadataRepository,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    // Production passes the app-wide session; the default keeps standalone construction (tests) working.
+    private val streamSession: StreamSession = StreamSession(
+        context = appContainer.context,
+        settingsRepository = settingsRepository,
+        audioMetadataRepository = audioMetadataRepository,
+        serviceClass = appContainer.mediaSessionServiceClass,
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    )
 ) : ViewModel() {
 
     companion object {
-        private const val TAG = "StartViewModel"
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val application = checkNotNull(this[APPLICATION_KEY]) as MicApplication
@@ -54,7 +62,8 @@ class StartViewModel(
                     container,
                     DefaultAppRepository(container.context),
                     DefaultAudioMetadataRepository(container.context),
-                    DefaultSettingsRepository(container.context)
+                    DefaultSettingsRepository(container.context),
+                    application.streamSession
                 )
             }
         }
@@ -62,9 +71,6 @@ class StartViewModel(
 
     private val _uiState = MutableStateFlow(StartUiState())
     val uiState: StateFlow<StartUiState> = _uiState.asStateFlow()
-
-    private var activeJob: Job? = null
-    private var currentStreamingJob: StreamingJob? = null
 
     init {
         // Observe privilege hub state to allow streaming only when privileged mode is set.
@@ -120,6 +126,37 @@ class StartViewModel(
             }
         }
 
+        // Mirror the shared stream session (Start tab, Upload tab and floating menu all drive it)
+        viewModelScope.launch {
+            streamSession.state.collect { session ->
+                _uiState.update {
+                    it.copy(isStreaming = session.isStreaming)
+                        .withAutoReplayEnabled(session.isAutoReplayEnabled)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            streamSession.events.collect { event ->
+                when (event) {
+                    is StreamSession.Event.Completed -> {
+                        Toast.makeText(
+                            appContainer.context,
+                            "VirtuMic: Streaming completed",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is StreamSession.Event.Failed -> {
+                        handleStreamingError(
+                            toastText = "Streaming failed",
+                            summary = "An error occurred during streaming.",
+                            error = event.error
+                        )
+                    }
+                }
+            }
+        }
+
         // Initial settings sync
         viewModelScope.launch {
             val savedType = settingsRepository.getSelectedSourceType()
@@ -127,7 +164,6 @@ class StartViewModel(
                 it.setSourceType(
                     savedType
                 ).withAutoStartEnabled(settingsRepository.isAutoStartEnabled())
-                    .withAutoReplayEnabled(settingsRepository.isAutoReplayEnabled())
             }
 
             val savedFileUri = settingsRepository.getSelectedFileUri()
@@ -161,11 +197,7 @@ class StartViewModel(
 
     fun setAutoReplayEnabled(enabled: Boolean) {
         _uiState.update { it.withAutoReplayEnabled(enabled) }
-        // Applies live to a running stream; no reconnect, so the mic session stays up.
-        currentStreamingJob?.setAutoReplay(enabled)
-        viewModelScope.launch {
-            settingsRepository.setAutoReplayEnabled(enabled)
-        }
+        streamSession.setAutoReplay(enabled)
     }
 
     fun toggleStreaming(enabled: Boolean) {
@@ -177,52 +209,11 @@ class StartViewModel(
     }
 
     private fun startStreaming() {
-        activeJob?.cancel()
-        activeJob = viewModelScope.launch {
-            try {
-                val source = uiState.value.activeSource
-                val isMatchSampleRateEnabled = settingsRepository.isMatchSampleRateEnabled()
-                val isMatchChannelsEnabled = settingsRepository.isMatchChannelsEnabled()
-                val preferred = settingsRepository.getPreferredFormat()
-                val notifConfig = settingsRepository.getNotificationCustomization()
-                val jobInstance = StreamingJob(
-                    context = appContainer.context,
-                    source = source,
-                    serviceClass = appContainer.mediaSessionServiceClass,
-                    preferredSampleRate = preferred.sampleRate,
-                    preferredChannelMask = preferred.channelMask,
-                    isMatchSampleRateEnabled = isMatchSampleRateEnabled,
-                    isMatchChannelsEnabled = isMatchChannelsEnabled,
-                    isAutoReplayEnabled = uiState.value.isAutoReplayEnabled,
-                    notificationConfig = notifConfig,
-                    onJobError = { error ->
-                        handleStreamingError(
-                            toastText = "Streaming failed",
-                            summary = "An error occurred mid-playback.",
-                            error = error
-                        )
-                    },
-                    onJobCompleted = {
-                        stopStreaming()
-                        Toast.makeText(
-                            appContainer.context,
-                            "VirtuMic: Streaming completed",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                )
-                jobInstance.start(playAutomatically = uiState.value.isAutoStartEnabled)
-                currentStreamingJob = jobInstance
-                _uiState.update { it.setStreaming(enabled = true) }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start streaming", e)
-                handleStreamingError(
-                    toastText = "Start failed",
-                    summary = "Failed to start streaming.",
-                    error = e
-                )
-            }
-        }
+        streamSession.start(
+            source = uiState.value.activeSource,
+            trackId = null,
+            playAutomatically = uiState.value.isAutoStartEnabled
+        )
     }
 
     private fun handleStreamingError(toastText: String, summary: String, error: Throwable) {
@@ -247,12 +238,7 @@ class StartViewModel(
     }
 
     private fun stopStreaming() {
-        activeJob?.cancel()
-        viewModelScope.launch {
-            currentStreamingJob?.stop()
-            currentStreamingJob = null
-            _uiState.update { it.setStreaming(false) }
-        }
+        streamSession.stop()
     }
 
     fun loadApps() {
