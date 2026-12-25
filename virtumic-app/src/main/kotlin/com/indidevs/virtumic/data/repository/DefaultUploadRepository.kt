@@ -93,6 +93,35 @@ class DefaultUploadRepository(private val context: Context) : UploadRepository {
 
     override fun fileFor(track: UploadedTrack): File = File(dir, track.storedFileName)
 
+    override suspend fun importRecording(file: File, displayName: String): UploadedTrack? =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                try {
+                    if (!file.exists()) return@withLock null
+                    val id = UUID.randomUUID().toString()
+                    val stored = "$id.wav"
+                    val target = File(dir, stored)
+                    if (!file.renameTo(target)) {
+                        file.copyTo(target, overwrite = true)
+                        file.delete()
+                    }
+                    val track = UploadedTrack(
+                        id = id,
+                        displayName = displayName.ifBlank { "Recording" },
+                        storedFileName = stored,
+                        sizeBytes = target.length(),
+                        addedAtMillis = System.currentTimeMillis(),
+                        tags = setOf(UploadedTrack.TAG_RECORD)
+                    )
+                    commit(_tracks.value + track)
+                    track
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to import recording", e)
+                    null
+                }
+            }
+        }
+
     private fun queryDisplayName(uri: Uri): String? =
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor ->
@@ -110,6 +139,7 @@ class DefaultUploadRepository(private val context: Context) : UploadRepository {
                     .put("file", track.storedFileName)
                     .put("size", track.sizeBytes)
                     .put("added", track.addedAtMillis)
+                    .put("tags", JSONArray(track.tags.toList()))
             )
         }
         indexFile.writeText(array.toString())
@@ -127,7 +157,10 @@ class DefaultUploadRepository(private val context: Context) : UploadRepository {
                     displayName = obj.getString("name"),
                     storedFileName = obj.getString("file"),
                     sizeBytes = obj.optLong("size"),
-                    addedAtMillis = obj.optLong("added")
+                    addedAtMillis = obj.optLong("added"),
+                    tags = obj.optJSONArray("tags")?.let { arr ->
+                        List(arr.length()) { arr.getString(it) }.toSet()
+                    } ?: emptySet()
                 )
             }.filter { File(dir, it.storedFileName).exists() }
         } catch (e: Exception) {

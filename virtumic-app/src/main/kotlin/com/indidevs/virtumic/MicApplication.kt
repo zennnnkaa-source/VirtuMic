@@ -8,6 +8,7 @@ import com.indidevs.virtumic.core.diag.RouteProbe
 import com.indidevs.virtumic.data.repository.DefaultAudioMetadataRepository
 import com.indidevs.virtumic.data.repository.DefaultSettingsRepository
 import com.indidevs.virtumic.data.repository.DefaultUploadRepository
+import com.indidevs.virtumic.dependencies.SharedVMicEngine
 import com.indidevs.virtumic.dependencies.VMicAppContainer
 import com.indidevs.virtumic.streaming.StreamSession
 import com.indidevs.virtumic.service.integration.VMicEngineProvider
@@ -67,7 +68,8 @@ class MicApplication : Application(), VMicEngineProvider {
             PrivilegeHub.state.collect { state ->
                 if (state.status == PrivilegeStatus.PROVIDED && state.isAlive) {
                     if (engine == null) {
-                        engine = VMicEngine(this@MicApplication)
+                        // Shared so playback and the voice changer use one virtual-mic handle.
+                        engine = SharedVMicEngine(VMicEngine(this@MicApplication))
                         routeProbe.start()
                     }
                 } else {

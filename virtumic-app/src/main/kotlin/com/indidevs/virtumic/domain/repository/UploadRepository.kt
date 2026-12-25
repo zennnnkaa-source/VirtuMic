@@ -17,4 +17,7 @@ interface UploadRepository {
     suspend fun delete(id: String)
 
     fun fileFor(track: UploadedTrack): File
+
+    /** Moves a finished recording into the library with the "record" tag. Returns null on failure. */
+    suspend fun importRecording(file: File, displayName: String): UploadedTrack?
 }

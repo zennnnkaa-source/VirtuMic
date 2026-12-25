@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,17 +49,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.indidevs.virtumic.MicApplication
+import com.indidevs.virtumic.domain.model.UploadedTrack
 import com.indidevs.virtumic.ui.theme.MyApplicationTheme
 
 @Composable
 fun FloatingMenuPanel(
     onDrag: (dx: Float, dy: Float) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
+    onSearchFocus: (Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     val app = LocalContext.current.applicationContext as MicApplication
@@ -65,6 +70,7 @@ fun FloatingMenuPanel(
     val session by app.streamSession.state.collectAsState()
     var expanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var recordOnly by remember { mutableStateOf(false) }
 
     MyApplicationTheme {
         Column(horizontalAlignment = Alignment.Start) {
@@ -97,31 +103,36 @@ fun FloatingMenuPanel(
                 Card(
                     modifier = Modifier
                         .width(300.dp)
-                        .padding(top = 8.dp),
-                    shape = RoundedCornerShape(20.dp),
+                        .padding(top = 6.dp),
+                    shape = RoundedCornerShape(18.dp),
                     elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     )
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.LibraryMusic,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "VirtuMic",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(onClick = onClose) {
-                                Icon(Icons.Default.Close, contentDescription = "Close floating menu")
+                            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close floating menu",
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
 
@@ -129,12 +140,13 @@ fun FloatingMenuPanel(
                             Icon(
                                 imageVector = Icons.Default.Repeat,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "Auto replay",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f)
                             )
                             Switch(
@@ -146,37 +158,59 @@ fun FloatingMenuPanel(
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { onSearchFocus(it.isFocused) },
                             singleLine = true,
-                            placeholder = { Text("Search songs") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            placeholder = { Text("Search songs", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
                         )
 
-                        val filtered = remember(tracks, query) {
-                            if (query.isBlank()) {
-                                tracks
-                            } else {
-                                tracks.filter { it.displayName.contains(query.trim(), ignoreCase = true) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = !recordOnly,
+                                onClick = { recordOnly = false },
+                                label = { Text("All", style = MaterialTheme.typography.labelMedium) }
+                            )
+                            FilterChip(
+                                selected = recordOnly,
+                                onClick = { recordOnly = true },
+                                label = {
+                                    Text(UploadedTrack.TAG_RECORD, style = MaterialTheme.typography.labelMedium)
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            )
+                        }
+
+                        val filtered = remember(tracks, query, recordOnly) {
+                            tracks.filter { track ->
+                                (!recordOnly || track.hasTag(UploadedTrack.TAG_RECORD)) &&
+                                    (query.isBlank() || track.displayName.contains(query.trim(), ignoreCase = true))
                             }
                         }
 
                         if (filtered.isEmpty()) {
                             Text(
-                                text = if (tracks.isEmpty()) {
-                                    "No songs yet. Add some in the Upload tab."
-                                } else {
-                                    "No matches."
+                                text = when {
+                                    tracks.isEmpty() -> "No songs yet. Add some in the Upload tab."
+                                    recordOnly && query.isBlank() -> "No recordings yet. Use the record button."
+                                    else -> "No matches."
                                 },
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 12.dp)
+                                modifier = Modifier.padding(vertical = 8.dp)
                             )
                         } else {
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 320.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .heightIn(max = 240.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 items(filtered, key = { it.id }) { track ->
                                     val isPlaying = session.isStreaming && session.activeTrackId == track.id
@@ -186,7 +220,7 @@ fun FloatingMenuPanel(
                                     ) {
                                         Text(
                                             text = track.displayName,
-                                            style = MaterialTheme.typography.bodyLarge,
+                                            style = MaterialTheme.typography.bodyMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             color = if (isPlaying) {
@@ -206,11 +240,13 @@ fun FloatingMenuPanel(
                                                         app.uploadRepository.fileFor(track)
                                                     )
                                                 }
-                                            }
+                                            },
+                                            modifier = Modifier.size(34.dp)
                                         ) {
                                             Icon(
                                                 imageVector = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                                contentDescription = if (isPlaying) "Stop" else "Play"
+                                                contentDescription = if (isPlaying) "Stop" else "Play",
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }
@@ -226,14 +262,14 @@ fun FloatingMenuPanel(
                             ) {
                                 Text(
                                     text = nowPlaying?.let { "Now playing: $it" } ?: "Streaming",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { app.streamSession.stop() }) {
-                                    Text("Stop")
+                                    Text("Stop", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }

@@ -1,12 +1,15 @@
 package com.indidevs.virtumic.floating
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -25,8 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.roundToInt
 
 /**
- * Draws the VirtuMic floating menu over other apps (e.g. Roblox) so playback can be
- * controlled without switching back to the app. Needs the "Display over other apps" permission.
+ * Draws two floating bubbles over other apps (e.g. Roblox): the VirtuMic menu and the record button.
+ * Needs the "Display over other apps" permission.
  */
 class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
 
@@ -34,21 +37,25 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
         private val runningState = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = runningState.asStateFlow()
 
-        private const val START_X = 24f
-        private const val START_Y = 240f
+        private const val KEYBOARD_DELAY_MS = 150L
+
+        // Start positions in dp so the three bubbles stack without overlapping on any density.
+        private const val VOICE_START_DP_Y = 110f
+        private const val RECORD_START_DP_Y = 170f
+        private const val MENU_START_DP_Y = 240f
+        private const val BUBBLE_START_DP_X = 24f
     }
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
 
-    private var windowManager: WindowManager? = null
-    private var overlayView: ComposeView? = null
-    private var overlayParams: WindowManager.LayoutParams? = null
+    private var menuWindow: OverlayWindow? = null
+    private var recordWindow: OverlayWindow? = null
+    private var voiceWindow: OverlayWindow? = null
+    private var shown = false
 
-    // Float positions keep sub-pixel drag deltas; rounding only when applied to the window.
-    private var posX = START_X
-    private var posY = START_Y
+    private fun dpToPx(dp: Float): Float = dp * resources.displayMetrics.density
 
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
@@ -69,19 +76,59 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (overlayView == null) {
+        if (!shown) {
             if (!Settings.canDrawOverlays(this)) {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            showOverlay()
+            showWindows()
         }
         return START_STICKY
     }
 
-    private fun showOverlay() {
-        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        val params = WindowManager.LayoutParams(
+    private fun showWindows() {
+        val x = dpToPx(BUBBLE_START_DP_X)
+        val menu = OverlayWindow(x, dpToPx(MENU_START_DP_Y)) { window ->
+            FloatingMenuPanel(
+                onDrag = window::moveBy,
+                onExpandedChange = window::setFocusable,
+                onSearchFocus = window::setSearchFocused,
+                onClose = { stopSelf() }
+            )
+        }
+        val record = OverlayWindow(x, dpToPx(RECORD_START_DP_Y)) { window ->
+            FloatingRecordButton(onDrag = window::moveBy)
+        }
+        val voice = OverlayWindow(x, dpToPx(VOICE_START_DP_Y)) { window ->
+            FloatingVoiceButton(onDrag = window::moveBy)
+        }
+        menuWindow = menu
+        recordWindow = record
+        voiceWindow = voice
+        menu.attach()
+        record.attach()
+        voice.attach()
+
+        shown = true
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        runningState.value = true
+    }
+
+    /**
+     * One draggable overlay window hosting a ComposeView.
+     * The window is NOT_FOCUSABLE by default so Roblox keeps key focus; it becomes focusable while the menu is open.
+     */
+    private inner class OverlayWindow(
+        startX: Float,
+        startY: Float,
+        body: @Composable (window: OverlayWindow) -> Unit
+    ) {
+        private val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        private var posX = startX
+        private var posY = startY
+
+        private val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -93,62 +140,78 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
             y = posY.roundToInt()
         }
 
-        val view = ComposeView(this).apply {
+        private val view = ComposeView(this@FloatingMenuService).apply {
             setViewTreeLifecycleOwner(this@FloatingMenuService)
             setViewTreeSavedStateRegistryOwner(this@FloatingMenuService)
             setViewTreeViewModelStoreOwner(this@FloatingMenuService)
-            setContent {
-                FloatingMenuPanel(
-                    onDrag = { dx, dy -> moveBy(dx, dy) },
-                    onExpandedChange = { expanded -> setFocusable(expanded) },
-                    onClose = { stopSelf() }
-                )
+            setContent { body(this@OverlayWindow) }
+        }
+
+        fun attach() {
+            windowManager.addView(view, params)
+        }
+
+        fun detach() {
+            runCatching { windowManager.removeView(view) }
+        }
+
+        fun moveBy(dx: Float, dy: Float) {
+            val metrics = this@FloatingMenuService.resources.displayMetrics
+            val maxX = (metrics.widthPixels - view.width).coerceAtLeast(0).toFloat()
+            val maxY = (metrics.heightPixels - view.height).coerceAtLeast(0).toFloat()
+            posX = (posX + dx).coerceIn(0f, maxX)
+            posY = (posY + dy).coerceIn(0f, maxY)
+            params.x = posX.roundToInt()
+            params.y = posY.roundToInt()
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+
+        fun setFocusable(focusable: Boolean) {
+            params.flags = if (focusable) {
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            } else {
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
+            if (!focusable) {
+                params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+            }
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+
+        /**
+         * Search box focus: keep the keyboard visible for this window and request it explicitly,
+         * because the IME is only shown once the window actually holds focus.
+         */
+        fun setSearchFocused(focused: Boolean) {
+            params.softInputMode = if (focused) {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+            } else {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+            }
+            runCatching { windowManager.updateViewLayout(view, params) }
+            if (focused) {
+                view.postDelayed({ showKeyboard() }, KEYBOARD_DELAY_MS)
             }
         }
 
-        wm.addView(view, params)
-        windowManager = wm
-        overlayView = view
-        overlayParams = params
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-        runningState.value = true
-    }
-
-    private fun moveBy(dx: Float, dy: Float) {
-        val view = overlayView ?: return
-        val params = overlayParams ?: return
-        val metrics = resources.displayMetrics
-        val maxX = (metrics.widthPixels - view.width).coerceAtLeast(0).toFloat()
-        val maxY = (metrics.heightPixels - view.height).coerceAtLeast(0).toFloat()
-        posX = (posX + dx).coerceIn(0f, maxX)
-        posY = (posY + dy).coerceIn(0f, maxY)
-        params.x = posX.roundToInt()
-        params.y = posY.roundToInt()
-        windowManager?.updateViewLayout(view, params)
-    }
-
-    // The search box needs the keyboard, which only works while the window can take focus.
-    private fun setFocusable(focusable: Boolean) {
-        val view = overlayView ?: return
-        val params = overlayParams ?: return
-        params.flags = if (focusable) {
-            params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        } else {
-            params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        private fun showKeyboard() {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
         }
-        windowManager?.updateViewLayout(view, params)
     }
 
     override fun onDestroy() {
-        val view = overlayView
-        if (view != null) {
-            runCatching { windowManager?.removeView(view) }
+        if (shown) {
+            menuWindow?.detach()
+            recordWindow?.detach()
+            voiceWindow?.detach()
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         }
-        overlayView = null
-        overlayParams = null
+        menuWindow = null
+        recordWindow = null
+        voiceWindow = null
+        shown = false
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
         runningState.value = false

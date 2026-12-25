@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.navigation.compose.rememberNavController
 import com.indidevs.virtumic.ui.feature.settings.SettingsScreen
 import com.indidevs.virtumic.ui.feature.start.StartScreen
 import com.indidevs.virtumic.ui.feature.upload.UploadScreen
+import com.indidevs.virtumic.ui.feature.voice.VoiceScreen
 
 enum class Section(
     val route: String,
@@ -41,6 +43,7 @@ enum class Section(
 ) {
     START("start", "Start", Icons.Default.Home, "Start"),
     UPLOAD("upload", "Upload", Icons.Default.Upload, "Upload"),
+    VOICE("voice", "Voice", Icons.Default.RecordVoiceOver, "Voice"),
     SETTINGS("settings", "Settings", Icons.Default.Settings, "Settings")
 }
 
@@ -89,6 +92,9 @@ private fun AppNavHost(
         }
         composable(Section.UPLOAD.route) {
             UploadScreen()
+        }
+        composable(Section.VOICE.route) {
+            VoiceScreen()
         }
         composable(Section.SETTINGS.route) {
             SettingsScreen()
