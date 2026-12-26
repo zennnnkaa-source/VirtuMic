@@ -22,13 +22,16 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.indidevs.virtumic.record.RecordingService
+import com.indidevs.virtumic.voice.VoiceChangerService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.roundToInt
 
 /**
- * Draws two floating bubbles over other apps (e.g. Roblox): the VirtuMic menu and the record button.
+ * Draws up to three floating bubbles over other apps: the VirtuMic menu, the record button and the voice button.
+ * Each bubble can be turned on or off on its own (see [FloatingBubblePrefs]). The service stops when none is on.
  * Needs the "Display over other apps" permission.
  */
 class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
@@ -44,16 +47,33 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
         private const val RECORD_START_DP_Y = 170f
         private const val MENU_START_DP_Y = 240f
         private const val BUBBLE_START_DP_X = 24f
+
+        /**
+         * Turns one bubble on or off and applies it right away.
+         * Turning a bubble off also stops what it controls, so nothing keeps running without a button.
+         */
+        fun setBubbleEnabled(context: Context, bubble: Bubble, enabled: Boolean) {
+            FloatingBubblePrefs.setEnabled(context, bubble, enabled)
+            if (!enabled) {
+                when (bubble) {
+                    Bubble.RECORD -> if (RecordingService.state.value.isRecording) RecordingService.requestStop(context)
+                    Bubble.VOICE -> if (VoiceChangerService.state.value.running) VoiceChangerService.stop(context)
+                    Bubble.MENU -> Unit
+                }
+            }
+            if (enabled || isRunning.value) {
+                context.startService(Intent(context, FloatingMenuService::class.java))
+            }
+        }
     }
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
 
-    private var menuWindow: OverlayWindow? = null
-    private var recordWindow: OverlayWindow? = null
-    private var voiceWindow: OverlayWindow? = null
-    private var shown = false
+    private val windows = mutableMapOf<Bubble, OverlayWindow>()
+    private val lastPositions = mutableMapOf<Bubble, Pair<Float, Float>>()
+    private var lifecycleStarted = false
 
     private fun dpToPx(dp: Float): Float = dp * resources.displayMetrics.density
 
@@ -76,48 +96,78 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!shown) {
-            if (!Settings.canDrawOverlays(this)) {
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            showWindows()
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
         }
+        syncBubbles()
         return START_STICKY
     }
 
-    private fun showWindows() {
-        val x = dpToPx(BUBBLE_START_DP_X)
-        val menu = OverlayWindow(x, dpToPx(MENU_START_DP_Y)) { window ->
+    /** Makes the shown windows match the saved on/off prefs. Safe to call again and again. */
+    private fun syncBubbles() {
+        val wanted = Bubble.entries.filter { FloatingBubblePrefs.isEnabled(this, it) }.toSet()
+        if (wanted.isEmpty()) {
+            stopSelf()
+            return
+        }
+
+        for (bubble in Bubble.entries) {
+            val existing = windows[bubble]
+            if (bubble in wanted) {
+                if (existing == null) {
+                    val start = lastPositions[bubble] ?: defaultPosition(bubble)
+                    val window = createWindow(bubble, start.first, start.second)
+                    windows[bubble] = window
+                    window.attach()
+                }
+            } else if (existing != null) {
+                lastPositions[bubble] = existing.position()
+                existing.detach()
+                windows.remove(bubble)
+            }
+        }
+
+        if (!lifecycleStarted) {
+            lifecycleStarted = true
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        runningState.value = true
+    }
+
+    private fun defaultPosition(bubble: Bubble): Pair<Float, Float> {
+        val y = when (bubble) {
+            Bubble.VOICE -> VOICE_START_DP_Y
+            Bubble.RECORD -> RECORD_START_DP_Y
+            Bubble.MENU -> MENU_START_DP_Y
+        }
+        return dpToPx(BUBBLE_START_DP_X) to dpToPx(y)
+    }
+
+    private fun createWindow(bubble: Bubble, x: Float, y: Float): OverlayWindow = when (bubble) {
+        Bubble.MENU -> OverlayWindow(x, y) { window ->
             FloatingMenuPanel(
                 onDrag = window::moveBy,
-                onExpandedChange = window::setFocusable,
-                onSearchFocus = window::setSearchFocused,
+                onSearchTouch = window::onSearchTouched,
+                onSearchFocus = window::onSearchFocus,
                 onClose = { stopSelf() }
             )
         }
-        val record = OverlayWindow(x, dpToPx(RECORD_START_DP_Y)) { window ->
+        Bubble.RECORD -> OverlayWindow(x, y) { window ->
             FloatingRecordButton(onDrag = window::moveBy)
         }
-        val voice = OverlayWindow(x, dpToPx(VOICE_START_DP_Y)) { window ->
+        Bubble.VOICE -> OverlayWindow(x, y) { window ->
             FloatingVoiceButton(onDrag = window::moveBy)
         }
-        menuWindow = menu
-        recordWindow = record
-        voiceWindow = voice
-        menu.attach()
-        record.attach()
-        voice.attach()
-
-        shown = true
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-        runningState.value = true
     }
 
     /**
      * One draggable overlay window hosting a ComposeView.
-     * The window is NOT_FOCUSABLE by default so Roblox keeps key focus; it becomes focusable while the menu is open.
+     *
+     * Stays NOT_FOCUSABLE so the game keeps key focus. Only the search box in the menu makes it focusable,
+     * and only while it is being typed in. NOT_TOUCH_MODAL is always set, so touches outside the bubble
+     * still reach the app underneath even while the window is focusable. That is what keeps dragging working.
      */
     private inner class OverlayWindow(
         startX: Float,
@@ -132,7 +182,7 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -148,12 +198,14 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
         }
 
         fun attach() {
-            windowManager.addView(view, params)
+            runCatching { windowManager.addView(view, params) }
         }
 
         fun detach() {
             runCatching { windowManager.removeView(view) }
         }
+
+        fun position(): Pair<Float, Float> = posX to posY
 
         fun moveBy(dx: Float, dy: Float) {
             val metrics = this@FloatingMenuService.resources.displayMetrics
@@ -166,31 +218,27 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
             runCatching { windowManager.updateViewLayout(view, params) }
         }
 
-        fun setFocusable(focusable: Boolean) {
+        private fun setFocusable(focusable: Boolean) {
             params.flags = if (focusable) {
                 params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             } else {
                 params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             }
-            if (!focusable) {
-                params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
-            }
             runCatching { windowManager.updateViewLayout(view, params) }
         }
 
-        /**
-         * Search box focus: keep the keyboard visible for this window and request it explicitly,
-         * because the IME is only shown once the window actually holds focus.
-         */
-        fun setSearchFocused(focused: Boolean) {
-            params.softInputMode = if (focused) {
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
-            } else {
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
-            }
-            runCatching { windowManager.updateViewLayout(view, params) }
+        /** Pointer went down on the search box. Make the window focusable before the field asks for focus. */
+        fun onSearchTouched() {
+            setFocusable(true)
+        }
+
+        /** Search box focus changed. Focus shows the keyboard, losing focus hides it and returns the window to NOT_FOCUSABLE. */
+        fun onSearchFocus(focused: Boolean) {
             if (focused) {
                 view.postDelayed({ showKeyboard() }, KEYBOARD_DELAY_MS)
+            } else {
+                hideKeyboard()
+                setFocusable(false)
             }
         }
 
@@ -198,20 +246,21 @@ class FloatingMenuService : Service(), LifecycleOwner, SavedStateRegistryOwner, 
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
         }
+
+        private fun hideKeyboard() {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(view.windowToken, 0)
+        }
     }
 
     override fun onDestroy() {
-        if (shown) {
-            menuWindow?.detach()
-            recordWindow?.detach()
-            voiceWindow?.detach()
+        windows.values.forEach { it.detach() }
+        windows.clear()
+        if (lifecycleStarted) {
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         }
-        menuWindow = null
-        recordWindow = null
-        voiceWindow = null
-        shown = false
+        lifecycleStarted = false
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
         runningState.value = false

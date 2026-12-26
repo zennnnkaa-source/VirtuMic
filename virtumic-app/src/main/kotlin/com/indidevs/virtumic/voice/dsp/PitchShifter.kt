@@ -14,7 +14,8 @@ import kotlin.math.sqrt
  *
  * [process] may be called with the same array for input and output.
  */
-internal class PitchShifter(sampleRate: Int, private val fftSize: Int = 1024) {
+// 512 at narrowband/wideband rates keeps the frequency resolution useful and the latency under ~30 ms at 16 kHz.
+internal class PitchShifter(sampleRate: Int, private val fftSize: Int = if (sampleRate < 32000) 512 else 1024) {
     private val overlap = 4
     private val hop = fftSize / overlap
     private val half = fftSize / 2

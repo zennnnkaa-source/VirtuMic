@@ -3,6 +3,8 @@ package com.indidevs.virtumic.floating
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,15 +43,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +69,7 @@ import com.indidevs.virtumic.ui.theme.MyApplicationTheme
 @Composable
 fun FloatingMenuPanel(
     onDrag: (dx: Float, dy: Float) -> Unit,
-    onExpandedChange: (Boolean) -> Unit,
+    onSearchTouch: () -> Unit,
     onSearchFocus: (Boolean) -> Unit,
     onClose: () -> Unit
 ) {
@@ -71,6 +79,8 @@ fun FloatingMenuPanel(
     var expanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var recordOnly by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
 
     MyApplicationTheme {
         Column(horizontalAlignment = Alignment.Start) {
@@ -88,7 +98,7 @@ fun FloatingMenuPanel(
                     }
                     .clickable {
                         expanded = !expanded
-                        onExpandedChange(expanded)
+                        if (!expanded) onSearchFocus(false)
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -160,6 +170,17 @@ fun FloatingMenuPanel(
                             onValueChange = { query = it },
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(pass = PointerEventPass.Initial, requireUnconsumed = false)
+                                        onSearchTouch()
+                                        scope.launch {
+                                            delay(80)
+                                            focusRequester.requestFocus()
+                                        }
+                                    }
+                                }
                                 .onFocusChanged { onSearchFocus(it.isFocused) },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium,

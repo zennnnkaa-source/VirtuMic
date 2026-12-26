@@ -58,7 +58,10 @@ class VoiceChain(sampleRate: Int, settings: VoiceSettings) {
             // 0.8x .. 1.25x, with 0.5 landing exactly on 1.0
             val ratio = 0.8 * 1.5625.pow(it.p1.toDouble())
             if (abs(ratio - 1.0) >= 0.02) {
-                val shifter = LpcFormantShifter()
+                val shifter = LpcFormantShifter(
+                    hop = sampleRate / 100,
+                    winLen = sampleRate * 1024 / 48000
+                )
                 shifter.ratio = ratio
                 stages += Stage { buf, n -> shifter.process(buf, buf, n) }
             }
